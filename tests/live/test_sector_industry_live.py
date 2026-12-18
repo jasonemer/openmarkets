@@ -7,6 +7,11 @@ tested here, and the failure path is already covered by the mocked
 regression tests in tests/repositories/test_sector_industry_repository.py.
 """
 
+import pytest
+from mcp import Client
+
+from openmarkets.core.config import Settings
+from openmarkets.core.mcpserver import create_mcp
 from openmarkets.schemas.sector_industry import (
     IndustryOverview,
     IndustryResearchReportEntry,
@@ -134,3 +139,15 @@ def test_region_scoping_returns_different_companies_against_real_api():
     us_symbols = {entry.symbol for entry in us_companies}
     gb_symbols = {entry.symbol for entry in gb_companies}
     assert us_symbols != gb_symbols
+
+
+@pytest.mark.asyncio
+async def test_regional_growth_and_performance_listings_preserve_partial_data():
+    async with Client(create_mcp(Settings(modules="sector_industry", providers="yahoo"))) as client:
+        for tool in ("get_industry_top_growth_companies", "get_industry_top_performing_companies"):
+            result = await client.call_tool(tool, {"industry": "software-application", "region": "GB"})
+            assert not result.is_error
+            # Client validates the serialized output against the advertised schema.
+            rows = result.structured_content["result"]
+            assert rows, "Need actual regional observations, not an empty success"
+            assert all(row["symbol"] for row in rows)

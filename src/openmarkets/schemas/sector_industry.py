@@ -1,191 +1,7 @@
-from enum import Enum
-
 from pydantic import BaseModel, Field, field_validator
 
-
-class SectorEnum(str, Enum):
-    TECHNOLOGY = "technology"
-    HEALTHCARE = "healthcare"
-    FINANCIAL_SERVICES = "financial-services"
-    INDUSTRIALS = "industrials"
-    ENERGY = "energy"
-    UTILITIES = "utilities"
-    REAL_ESTATE = "real-estate"
-    COMMUNICATION_SERVICES = "communication-services"
-    CONSUMER_DEFENSIVE = "consumer-defensive"
-    CONSUMER_CYCLICAL = "consumer-cyclical"
-    BASIC_MATERIALS = "basic-materials"
-
-
-SECTOR_INDUSTRY_MAPPING: dict[str, list[str]] = {
-    "basic-materials": [
-        "agricultural-inputs",
-        "aluminum",
-        "building-materials",
-        "chemicals",
-        "coking-coal",
-        "copper",
-        "gold",
-        "lumber-wood-production",
-        "other-industrial-metals-mining",
-        "other-precious-metals-mining",
-        "paper-paper-products",
-        "silver",
-        "specialty-chemicals",
-        "steel",
-    ],
-    "communication-services": [
-        "advertising-agencies",
-        "broadcasting",
-        "electronic-gaming-multimedia",
-        "entertainment",
-        "internet-content-information",
-        "publishing",
-        "telecom-services",
-    ],
-    "consumer-cyclical": [
-        "apparel-manufacturing",
-        "apparel-retail",
-        "auto-manufacturers",
-        "auto-parts",
-        "auto-truck-dealerships",
-        "department-stores",
-        "footwear-accessories",
-        "furnishings-fixtures-appliances",
-        "gambling",
-        "home-improvement-retail",
-        "internet-retail",
-        "leisure",
-        "lodging",
-        "luxury-goods",
-        "packaging-containers",
-        "personal-services",
-        "recreational-vehicles",
-        "residential-construction",
-        "resorts-casinos",
-        "restaurants",
-        "specialty-retail",
-        "textile-manufacturing",
-        "travel-services",
-    ],
-    "consumer-defensive": [
-        "beverages-brewers",
-        "beverages-non-alcoholic",
-        "beverages-wineries-distilleries",
-        "confectioners",
-        "discount-stores",
-        "education-training-services",
-        "farm-products",
-        "food-distribution",
-        "grocery-stores",
-        "household-personal-products",
-        "packaged-foods",
-        "tobacco",
-    ],
-    "energy": [
-        "oil-gas-drilling",
-        "oil-gas-e-p",
-        "oil-gas-equipment-services",
-        "oil-gas-integrated",
-        "oil-gas-midstream",
-        "oil-gas-refining-marketing",
-        "thermal-coal",
-        "uranium",
-    ],
-    "financial-services": [
-        "asset-management",
-        "banks-diversified",
-        "banks-regional",
-        "capital-markets",
-        "credit-services",
-        "financial-conglomerates",
-        "financial-data-stock-exchanges",
-        "insurance-brokers",
-        "insurance-diversified",
-        "insurance-life",
-        "insurance-property-casualty",
-        "insurance-reinsurance",
-        "insurance-specialty",
-        "mortgage-finance",
-        "shell-companies",
-    ],
-    "healthcare": [
-        "biotechnology",
-        "diagnostics-research",
-        "drug-manufacturers-general",
-        "drug-manufacturers-specialty-generic",
-        "health-information-services",
-        "healthcare-plans",
-        "medical-care-facilities",
-        "medical-devices",
-        "medical-distribution",
-        "medical-instruments-supplies",
-        "pharmaceutical-retailers",
-    ],
-    "industrials": [
-        "aerospace-defense",
-        "airlines",
-        "airports-air-services",
-        "building-products-equipment",
-        "business-equipment-supplies",
-        "conglomerates",
-        "consulting-services",
-        "electrical-equipment-parts",
-        "engineering-construction",
-        "farm-heavy-construction-machinery",
-        "industrial-distribution",
-        "infrastructure-operations",
-        "integrated-freight-logistics",
-        "marine-shipping",
-        "metal-fabrication",
-        "pollution-treatment-controls",
-        "railroads",
-        "rental-leasing-services",
-        "security-protection-services",
-        "specialty-business-services",
-        "specialty-industrial-machinery",
-        "staffing-employment-services",
-        "tools-accessories",
-        "trucking",
-        "waste-management",
-    ],
-    "real-estate": [
-        "real-estate-development",
-        "real-estate-diversified",
-        "real-estate-services",
-        "reit-diversified",
-        "reit-healthcare-facilities",
-        "reit-hotel-motel",
-        "reit-industrial",
-        "reit-mortgage",
-        "reit-office",
-        "reit-residential",
-        "reit-retail",
-        "reit-specialty",
-    ],
-    "technology": [
-        "communication-equipment",
-        "computer-hardware",
-        "consumer-electronics",
-        "electronic-components",
-        "electronics-computer-distribution",
-        "information-technology-services",
-        "scientific-technical-instruments",
-        "semiconductor-equipment-materials",
-        "semiconductors",
-        "software-application",
-        "software-infrastructure",
-        "solar",
-    ],
-    "utilities": [
-        "utilities-diversified",
-        "utilities-independent-power-producers",
-        "utilities-regulated-electric",
-        "utilities-regulated-gas",
-        "utilities-regulated-water",
-        "utilities-renewable",
-    ],
-}
+from openmarkets.core.constants import SECTOR_INDUSTRY_MAPPING as SECTOR_INDUSTRY_MAPPING
+from openmarkets.core.constants import SectorEnum as SectorEnum
 
 
 class SectorOverview(BaseModel):
@@ -203,19 +19,11 @@ class SectorOverview(BaseModel):
 
 
 def _nan_to_none(value: object) -> object:
-    """Map a float NaN to None, passing through everything else unchanged.
+    """Normalize pandas missing observations only on explicitly nullable fields.
 
-    yfinance reads these values from pandas objects that use float NaN, not
-    None, to mark a missing string. That NaN survives
-    ``DataFrame.to_dict()`` and ``dict.items()`` and reaches the model as a
-    raw float, which pydantic's ``str`` validation rejects outright rather
-    than treating as absent.
-
-    Applied via the explicit ``_NAN_TOLERANT_TEXT_FIELDS`` list on each
-    model rather than a wildcard validator: a wildcard would also catch
-    required float fields such as ``market_weight``, turning a NaN weight
-    into None and failing its non-optional validation instead of letting
-    float validation handle it.
+    NaN survives provider dataframe conversion for both text and numeric
+    fields. Restrict normalization to selected fields so missing optional
+    observations stay distinct from malformed or required values.
     """
     if isinstance(value, float) and value != value:  # NaN is the only float that is != itself
         return None
@@ -335,9 +143,16 @@ class IndustryTopGrowthCompaniesEntry(BaseModel):
     """
 
     symbol: str = Field(..., description="Company ticker symbol")
-    name: str = Field(..., description="Company name")
-    ytd_return: float = Field(..., description="Year-to-date return", alias="ytd return")
-    growth_estimate: float = Field(..., description="Growth Estimate", alias="growth estimate")
+    name: str | None = Field(None, description="Company name, absent for some regional listings")
+    ytd_return: float | None = Field(
+        None,
+        description="Year-to-date return, absent for some regional listings",
+        alias="ytd return",
+        allow_inf_nan=False,
+    )
+    growth_estimate: float = Field(..., description="Growth Estimate", alias="growth estimate", allow_inf_nan=False)
+
+    _normalize_missing = field_validator("name", "ytd_return", mode="before")(_nan_to_none)
 
 
 class IndustryTopPerformingCompaniesEntry(BaseModel):
@@ -346,7 +161,19 @@ class IndustryTopPerformingCompaniesEntry(BaseModel):
     """
 
     symbol: str = Field(..., description="Company ticker symbol")
-    name: str = Field(..., description="Company name")
-    ytd_return: float = Field(..., description="Year-to-date return", alias="ytd return")
-    last_price: float = Field(..., description="Last Price", alias="last price")
-    target_price: float = Field(..., description="Target Price", alias="target price")
+    name: str | None = Field(None, description="Company name, absent for some regional listings")
+    ytd_return: float | None = Field(
+        None,
+        description="Year-to-date return, absent for some regional listings",
+        alias="ytd return",
+        allow_inf_nan=False,
+    )
+    last_price: float = Field(..., description="Last Price", alias="last price", allow_inf_nan=False)
+    target_price: float | None = Field(
+        None,
+        description="Analyst target price, absent when unavailable",
+        alias="target price",
+        allow_inf_nan=False,
+    )
+
+    _normalize_missing = field_validator("name", "ytd_return", "target_price", mode="before")(_nan_to_none)

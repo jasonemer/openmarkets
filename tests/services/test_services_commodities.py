@@ -30,7 +30,7 @@ def test_commodities_service_delegation():
     repo_mock.get_softs_quotes.return_value = []
     repo_mock.get_fertilizer_index.return_value = None
 
-    service = CommoditiesService(repository=repo_mock)
+    service = CommoditiesService(repository=repo_mock, fertilizer_repository=repo_mock)
 
     quote = service.get_commodity_quote("CRUDE_OIL")
     assert quote.price == 75.50
@@ -44,3 +44,32 @@ def test_commodities_service_delegation():
     assert service.get_livestock_prices() == []
     assert service.get_softs_prices() == []
     assert service.get_fertilizer_price_index() is None
+
+
+def test_commodities_service_routes_yahoo_history_to_yahoo_repository():
+    from openmarkets.core.runtime import ProviderRuntime
+
+    wsj_repo = Mock()
+    yahoo_repo = Mock()
+    expected = CommodityHistory(
+        symbol="GOLD",
+        name="Gold Futures",
+        exchange="COMEX",
+        unit="USD/troy oz",
+        data_points=[],
+    )
+    yahoo_repo.get_commodity_history.return_value = expected
+    runtime = ProviderRuntime(session=Mock(), providers=frozenset({"yahoo"}))
+    try:
+        service = CommoditiesService(
+            repository=wsj_repo,
+            yahoo_history_repository=yahoo_repo,
+            fertilizer_repository=Mock(),
+            runtime=runtime,
+        )
+        result = service.get_commodity_history("GOLD")
+        assert result == expected
+        yahoo_repo.get_commodity_history.assert_called_once_with(symbol="GOLD", timeframe="P1Y", step="P1D")
+        wsj_repo.get_commodity_history.assert_not_called()
+    finally:
+        runtime.close()

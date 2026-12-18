@@ -12,17 +12,19 @@ env:
 jobs:
   distribution:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: 0.12.2
+          version: 0.13.10
       - run: uv build
       - run: uv run --no-project --python 3.12 python scripts/check_release.py --wheel dist/*.whl
-      - run: uvx --from twine==6.2.0 twine check --strict dist/*
+      - name: Verify clean installation and runtime selections
+        run: uv run --no-project --python 3.12 python scripts/check_install.py dist/*.whl
+      - run: uvx --from twine==7.0.0 twine check --strict dist/*
       - run: uv run --frozen --group docs mkdocs build --strict
 
   required:
@@ -47,10 +49,10 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          version: 0.12.2
+          version: 0.13.10
 
       - name: Audit locked dependencies
         run: uv audit --locked
@@ -58,7 +60,7 @@ jobs:
       # uv's malware check is preview functionality. Keep it isolated here so
       # a future uv change cannot alter the normal test-matrix installation.
       - name: Sync with malware checks enabled
-        run: uv --preview-features malware-check sync --locked --all-groups --all-extras --python 3.13
+        run: uv --preview-features malware-check sync --locked --all-groups --python 3.13
         env:
           UV_MALWARE_CHECK: "1"
 
@@ -69,12 +71,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          version: 0.12.2
+          version: 0.13.10
       - name: Install dependencies
-        run: uv sync --frozen --all-extras --python 3.11
+        run: uv sync --frozen --python 3.11
 
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
         with:
@@ -82,19 +84,69 @@ jobs:
         env:
           SKIP: no-commit-to-branch
 
+  test-matrix:
+    name: Select test matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select compatibility coverage
+        id: matrix
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          # Use full coverage for releases, manual runs, and unverifiable diffs.
+          full_matrix=true
+          if [[ "$EVENT" == pull_request || "$EVENT" == push ]] &&
+            git diff --quiet "$BASE" "$HEAD" -- \
+              ':(glob)**/pyproject.toml' ':(glob)**/uv.lock' \
+              ':(glob)**/uv.toml' ':(glob)**/.python-version'; then
+            full_matrix=false
+          fi
+
+          python3 - "$full_matrix" <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import itertools
+          import json
+          import sys
+
+          versions = ("3.11", "3.12", "3.13", "3.14")
+          platforms = ("ubuntu-latest", "windows-latest")
+          resolutions = {"lowest-direct": "--resolution lowest-direct", "highest": "--frozen"}
+          routine = {
+              *(("ubuntu-latest", version, "highest") for version in versions),
+              ("ubuntu-latest", "3.11", "lowest-direct"),
+              ("windows-latest", "3.13", "highest"),
+              ("windows-latest", "3.14", "lowest-direct"),
+          }
+          full_matrix = sys.argv[1] == "true"
+          combinations = [
+              {
+                  "os": platform,
+                  "python-version": version,
+                  "dep-resolution": {"name": resolution, "install-flags": resolutions[resolution]},
+              }
+              for platform, version, resolution in itertools.product(platforms, versions, resolutions)
+              if full_matrix or (platform, version, resolution) in routine
+          ]
+          print("matrix=" + json.dumps({"include": combinations}))
+          PYTHON
+
   test:
+    needs: test-matrix
     name: test (${{ matrix.python-version }}, ${{ matrix.dep-resolution.name }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
-        dep-resolution:
-          - name: lowest-direct
-            install-flags: "--resolution lowest-direct"
-          - name: highest
-            install-flags: "--frozen"
-        os: [ubuntu-latest, windows-latest]
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,13 +154,13 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-          version: 0.12.2
+          version: 0.13.10
 
       - name: Install the project
-        run: uv sync ${{ matrix.dep-resolution.install-flags }} --all-extras --python ${{ matrix.python-version }}
+        run: uv sync ${{ matrix.dep-resolution.install-flags }} --python ${{ matrix.python-version }}
 
       - name: Run pytest
         run: uv run ${{ matrix.dep-resolution.install-flags }} --no-sync pytest

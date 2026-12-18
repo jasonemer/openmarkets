@@ -196,8 +196,8 @@ def test_compute_factor_regressions():
     ret_a = df["AAPL"].pct_change().dropna()
     factors = pd.DataFrame({"MSFT": df["MSFT"].pct_change().dropna()})
     res = compute_factor_regressions(ret_a, factors)
-    assert len(res) >= 2
-    assert any(e["factor"] == "MSFT" for e in res)
+    assert len(res["loadings"]) == 1
+    assert res["loadings"][0]["factor"] == "MSFT"
 
 
 @pytest.mark.parametrize("prices", [pd.DataFrame(), pd.DataFrame(index=[0, 1])])
@@ -349,6 +349,23 @@ def test_wilder_rsi_one_sided_and_flat_prices(change, expected):
     assert (rsi.iloc[14:] == expected).all()
 
 
+def test_wilder_rsi_adapter_preserves_series_alignment_and_name():
+    dates = pd.date_range("2024-01-01", periods=7, tz="America/New_York", name="observation")
+    prices = pd.Series([10, 11, 10, 11, 8, 7, 8], index=dates, name="AAPL")
+    result = _wilder_rsi(prices, 3)
+    expected = pd.Series([np.nan, np.nan, np.nan, 200 / 3, 80 / 3, 800 / 39, 860 / 21], index=dates, name="AAPL")
+    pd.testing.assert_series_equal(result, expected)
+
+
+@pytest.mark.parametrize("values", [[], [10], [10, 11], [10, 11, 10]])
+def test_wilder_rsi_short_series_has_only_warmup_values(values):
+    prices = pd.Series(values, dtype=float)
+    result = _wilder_rsi(prices, 3)
+    assert result.index.equals(prices.index)
+    assert len(result) == len(prices)
+    assert result.isna().all()
+
+
 def test_rsi_seed_triggers_entry_at_next_close():
     prices = pd.Series(
         100 + np.r_[0, np.cumsum([10] + [-1] * 13 + [0] * 15)],
@@ -441,3 +458,18 @@ def test_minimum_variance_correlated_assets_have_analytic_interior_solution():
     prices = pd.DataFrame(np.vstack([np.ones(2), np.cumprod(1 + returns, axis=0)]))
     allocations = compute_minimum_variance_weights(prices)
     assert [allocation["weight_percent"] for allocation in allocations] == pytest.approx([80.0, 20.0], abs=0.01)
+
+
+
+
+def test_prepare_price_history_drops_rows_after_long_missing_price_gaps():
+    from openmarkets.core.quant import prepare_price_history
+
+    prices = pd.DataFrame(
+        {"A": [100.0, np.nan, np.nan, 110.0, 120.0], "B": [50.0, 51.0, 52.0, 53.0, 54.0]},
+        index=pd.date_range("2024-01-01", periods=5),
+    )
+    result = prepare_price_history(prices)
+    assert result.prices["A"].tolist() == [100.0, 100.0, 110.0, 120.0]
+    assert result.filled_values == 1
+    assert result.dropped_observations == 1

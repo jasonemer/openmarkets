@@ -80,7 +80,7 @@ def _read_only_tool_annotations(tool_name: str) -> ToolAnnotations:
 
     MCP directory reviewers require a human-readable title in addition to the
     behavioral hints.  Service method names are already stable, descriptive
-    snake_case identifiers, so deriving the title keeps all 127 registrations
+    snake_case identifiers, so deriving the title keeps registrations
     consistent without maintaining a second catalog.
     """
     return ToolAnnotations(
@@ -92,7 +92,7 @@ def _read_only_tool_annotations(tool_name: str) -> ToolAnnotations:
     )
 
 
-def tool(method: ToolDecorator) -> ToolDecorator:
+def tool(method: ToolDecorator | None = None, *, read_only: bool = True, idempotent: bool = True) -> ToolDecorator | Callable[[ToolDecorator], ToolDecorator]:
     """Mark a service method for publication as an MCP tool.
 
     Args:
@@ -101,8 +101,13 @@ def tool(method: ToolDecorator) -> ToolDecorator:
     Returns:
         The same method, marked for registration.
     """
-    setattr(method, _TOOL_MARKER, True)
-    return method
+    def mark(candidate: ToolDecorator) -> ToolDecorator:
+        setattr(candidate, _TOOL_MARKER, True)
+        setattr(candidate, "_openmarkets_read_only", read_only)
+        setattr(candidate, "_openmarkets_idempotent", idempotent)
+        return candidate
+
+    return mark(method) if method is not None else mark
 
 
 def is_tool(candidate: object) -> bool:
@@ -134,15 +139,17 @@ class ToolRegistrar(Protocol):
 
 
 class ToolRegistrationMixin:
-    """Mixin that registers explicitly marked methods as MCP tools."""
+    """Publish explicitly marked methods without managing their dependencies."""
 
-    def register_tool_methods(self, tool_registrar: ToolRegistrar) -> None:
+    def register_tool_methods(self, tool_registrar: ToolRegistrar, *, include: frozenset[str] | None = None) -> None:
         """Register every method marked with :func:`tool`.
 
         Args:
             tool_registrar: MCP server instance with a tool() decorator method.
         """
         for attribute_name in dir(type(self)):
+            if include is not None and attribute_name not in include:
+                continue
             class_attribute = getattr(type(self), attribute_name, None)
             if not is_tool(class_attribute):
                 continue
@@ -155,8 +162,18 @@ class ToolRegistrationMixin:
             tool_registrar.tool(
                 title=title,
                 description=_tool_description(method),
-                annotations=_read_only_tool_annotations(attribute_name),
+                annotations=ToolAnnotations(
+                    title=title,
+                    read_only_hint=getattr(class_attribute, "_openmarkets_read_only", True),
+                    destructive_hint=False,
+                    idempotent_hint=getattr(class_attribute, "_openmarkets_idempotent", True),
+                    open_world_hint=True,
+                ),
             )(method)
+            manager = getattr(tool_registrar, "_tool_manager", None)
+            registered = manager.get_tool(attribute_name) if manager else None
+            if registered is not None and isinstance(registered.parameters, dict):
+                registered.parameters["additionalProperties"] = False
 
     def tool_names(self) -> list[str]:
         """Return the names of the methods this service publishes.

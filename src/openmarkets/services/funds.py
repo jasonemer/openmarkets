@@ -4,10 +4,12 @@ Provides business logic for retrieving fund information, holdings, sector weight
 operations data, and fund overviews. Acts as an intermediary between the MCP tools
 layer and repository layer.
 """
+from __future__ import annotations
 
 from curl_cffi.requests import Session
 
-from openmarkets.core.http import get_session
+from openmarkets.core.provider import validate_provider_resources
+from openmarkets.core.runtime import ProviderRuntime
 from openmarkets.core.types import Ticker
 from openmarkets.repositories.funds import YFinanceFundsRepository
 from openmarkets.schemas.funds import (
@@ -20,33 +22,40 @@ from openmarkets.schemas.funds import (
     FundSectorWeighting,
     FundTopHolding,
 )
-from openmarkets.services.utils import ToolRegistrationMixin, tool
+from openmarkets.services.adapter import ServiceAdapter
+from openmarkets.services.utils import tool
 
 
-class FundsService(ToolRegistrationMixin):
+class FundsService(ServiceAdapter):
     """
     Service layer for fund-related business logic.
     Provides methods to retrieve fund information, holdings, sector weightings, operations, and overviews for a given ticker.
     """
 
-    def __init__(self, repository: YFinanceFundsRepository | None = None, session: Session | None = None):
+    def __init__(
+        self,
+        repository: YFinanceFundsRepository | None = None,
+        session: Session | None = None,
+        *,
+        runtime: ProviderRuntime | None = None,
+    ):
         """Initialize the FundsService.
 
         Args:
             repository: Repository instance for data access. Defaults to YFinanceFundsRepository.
             session: HTTP session for requests. Defaults to chrome-impersonating Session.
         """
-        self.repository = repository or YFinanceFundsRepository()
-        self._session = session
+        super().__init__(runtime=runtime, session=session)
+        self._repository = validate_provider_resources(
+            repository if repository is not None else YFinanceFundsRepository(session=session, runtime=runtime),
+            runtime=runtime,
+            session=session,
+        )
 
     @property
-    def session(self) -> Session:
-        """Return the HTTP session to use for requests.
-
-        Falls back to the process-wide shared session so that no session is
-        created at import time.
-        """
-        return self._session if self._session is not None else get_session()
+    def repository(self) -> YFinanceFundsRepository:
+        """The dependency selected at construction; create a new service to replace it."""
+        return self._repository
 
     @tool
     def get_fund_info(self, ticker: Ticker) -> FundInfo:
@@ -59,7 +68,7 @@ class FundsService(ToolRegistrationMixin):
         Returns:
             FundInfo: Information about the fund.
         """
-        return self.repository.get_fund_info(ticker, session=self.session)
+        return self.repository.get_fund_info(ticker)
 
     @tool
     def get_fund_sector_weighting(self, ticker: Ticker) -> FundSectorWeighting | None:
@@ -72,7 +81,7 @@ class FundsService(ToolRegistrationMixin):
         Returns:
             FundSectorWeighting | None: Sector weighting data or None if unavailable.
         """
-        return self.repository.get_fund_sector_weighting(ticker, session=self.session)
+        return self.repository.get_fund_sector_weighting(ticker)
 
     @tool
     def get_fund_operations(self, ticker: Ticker) -> FundOperations | None:
@@ -85,7 +94,7 @@ class FundsService(ToolRegistrationMixin):
         Returns:
             FundOperations | None: Operations data or None if unavailable.
         """
-        return self.repository.get_fund_operations(ticker, session=self.session)
+        return self.repository.get_fund_operations(ticker)
 
     @tool
     def get_fund_overview(self, ticker: Ticker) -> FundOverview | None:
@@ -98,7 +107,7 @@ class FundsService(ToolRegistrationMixin):
         Returns:
             FundOverview | None: Overview data or None if unavailable.
         """
-        return self.repository.get_fund_overview(ticker, session=self.session)
+        return self.repository.get_fund_overview(ticker)
 
     @tool
     def get_fund_top_holdings(self, ticker: Ticker) -> list[FundTopHolding]:
@@ -111,7 +120,7 @@ class FundsService(ToolRegistrationMixin):
         Returns:
             list[FundTopHolding]: List of top holdings in the fund.
         """
-        return self.repository.get_fund_top_holdings(ticker, session=self.session)
+        return self.repository.get_fund_top_holdings(ticker)
 
     @tool
     def get_fund_bond_holdings(self, ticker: Ticker) -> list[FundBondHolding]:
@@ -124,7 +133,7 @@ class FundsService(ToolRegistrationMixin):
         Returns:
             list[FundBondHolding]: List of bond holdings in the fund.
         """
-        return self.repository.get_fund_bond_holdings(ticker, session=self.session)
+        return self.repository.get_fund_bond_holdings(ticker)
 
     @tool
     def get_fund_equity_holdings(self, ticker: Ticker) -> list[FundEquityHolding]:
@@ -137,7 +146,7 @@ class FundsService(ToolRegistrationMixin):
         Returns:
             list[FundEquityHolding]: List of equity holdings in the fund.
         """
-        return self.repository.get_fund_equity_holdings(ticker, session=self.session)
+        return self.repository.get_fund_equity_holdings(ticker)
 
     @tool
     def get_fund_asset_class_holdings(self, ticker: Ticker) -> FundAssetClassHolding | None:
@@ -150,7 +159,4 @@ class FundsService(ToolRegistrationMixin):
         Returns:
             FundAssetClassHolding | None: Asset class holdings data or None if unavailable.
         """
-        return self.repository.get_fund_asset_class_holdings(ticker, session=self.session)
-
-
-funds_service = FundsService()
+        return self.repository.get_fund_asset_class_holdings(ticker)

@@ -15,10 +15,10 @@ from openmarkets.core.quant import (
 )
 from openmarkets.core.serializers import safe_json_dumps
 from openmarkets.repositories.technical_analysis import (
-    WSJTechnicalAnalysisRepository,
     YFinanceTechnicalAnalysisRepository,
 )
 from openmarkets.schemas.options import CallOption
+from tests.price_fixtures import dated_history
 
 
 def test_option_contract_missing_quote_serializes_with_nullable_schema() -> None:
@@ -94,24 +94,24 @@ def test_factor_regression_reports_t_statistics() -> None:
     asset = 0.001 + 1.5 * factor + pd.Series(generator.normal(0, 0.001, 200))
 
     result = compute_factor_regressions(asset, pd.DataFrame({"MARKET": factor}))
-    market = next(entry for entry in result if entry["factor"] == "MARKET")
+    market = next(entry for entry in result["loadings"] if entry["factor"] == "MARKET")
 
-    assert market["exposure_beta"] == pytest.approx(1.5, abs=0.05)
+    assert market["beta"] == pytest.approx(1.5, abs=0.05)
     assert market["t_statistic"] is not None
 
 
 def test_short_period_uses_separate_52_week_history() -> None:
     repository = YFinanceTechnicalAnalysisRepository()
-    short_history = pd.DataFrame(
+    short_history = dated_history(
         {"Close": [100.0, 101.0], "High": [101.0, 102.0], "Low": [99.0, 100.0], "Volume": [10.0, 20.0]}
     )
-    annual_history = pd.DataFrame(
+    annual_history = dated_history(
         {"Close": [80.0, 110.0], "High": [120.0, 115.0], "Low": [70.0, 75.0], "Volume": [100.0, 200.0]}
     )
     stock = MagicMock()
     stock.history.side_effect = [short_history, annual_history]
 
-    with patch("openmarkets.repositories.technical_analysis.yf.Ticker", return_value=stock):
+    with patch("yfinance.Ticker", return_value=stock):
         result = repository.get_technical_indicators("AAPL", period="1mo")
 
     assert result["current_price"] == 101.0
@@ -121,7 +121,7 @@ def test_short_period_uses_separate_52_week_history() -> None:
 
 
 def test_invalid_macd_window_order_is_rejected_before_provider_call() -> None:
-    repository = WSJTechnicalAnalysisRepository()
+    repository = YFinanceTechnicalAnalysisRepository()
 
-    with pytest.raises(ValueError, match="slow_window"):
+    with pytest.raises(ValueError, match="fast < slow"):
         repository.get_macd("AAPL", fast_window=26, slow_window=12)

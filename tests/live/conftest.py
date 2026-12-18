@@ -5,7 +5,7 @@ via yfinance. They are excluded from the default test run (see the `live`
 marker and addopts in pyproject.toml) because they are slow, flaky under
 rate limiting, and depend on a third party being reachable and unchanged.
 
-Run every live test with: uv run pytest -m live -o addopts=""
+Run every live test with: uv run --frozen pytest -m live -o addopts=""
 
 The path is deliberately omitted: live tests also exist outside this
 directory (tests/integration/test_tool_calls_e2e.py), so passing
@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 from curl_cffi.requests.exceptions import RequestException
+
+from openmarkets.core.exceptions import APIError, ProviderUnavailableError
 
 # A small set of large, long-listed instruments chosen to minimise the
 # chance of delisting or missing-data edge cases unrelated to what each
@@ -47,6 +49,16 @@ def tolerate_network_errors(endpoint: str):
         yield
     except RequestException as error:
         pytest.skip(f"Upstream request for {endpoint} failed (network/rate-limit, not a code issue): {error}")
+    except TimeoutError as error:
+        if "aggregate deadline" not in str(error):
+            raise
+        pytest.skip(f"Upstream calls exceeded the aggregate deadline for {endpoint}: {error}")
+    except ProviderUnavailableError as error:
+        pytest.skip(f"Upstream provider unavailable for {endpoint}: {error}")
+    except APIError as error:
+        if "upstream HTTP 403" not in str(error):
+            raise
+        pytest.skip(f"Upstream provider denied access to {endpoint} (HTTP 403): {error}")
 
 
 def pytest_collection_modifyitems(items):

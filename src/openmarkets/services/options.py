@@ -4,6 +4,7 @@ Provides business logic for retrieving option chains, expiration dates,
 call/put options, volume analysis, moneyness filtering, and options skew.
 Acts as an intermediary between the MCP tools layer and repository layer.
 """
+from __future__ import annotations
 
 from datetime import date
 from typing import Annotated
@@ -11,7 +12,8 @@ from typing import Annotated
 from curl_cffi import Session
 from pydantic import Field
 
-from openmarkets.core.http import get_session
+from openmarkets.core.provider import validate_provider_resources
+from openmarkets.core.runtime import ProviderRuntime
 from openmarkets.core.types import Ticker
 from openmarkets.repositories.options import OptionsRepository, YFinanceOptionsRepository
 from openmarkets.schemas.options import (
@@ -23,33 +25,40 @@ from openmarkets.schemas.options import (
     OptionsVolumeAnalysis,
     PutOption,
 )
-from openmarkets.services.utils import ToolRegistrationMixin, tool
+from openmarkets.services.adapter import ServiceAdapter
+from openmarkets.services.utils import tool
 
 
-class OptionsService(ToolRegistrationMixin):
+class OptionsService(ServiceAdapter):
     """
     Service layer for options-related business logic.
     Provides methods to retrieve option expiration dates, option chains, call/put options, volume analysis, and advanced analytics for a given ticker.
     """
 
-    def __init__(self, repository: OptionsRepository | None = None, session: Session | None = None):
+    def __init__(
+        self,
+        repository: OptionsRepository | None = None,
+        session: Session | None = None,
+        *,
+        runtime: ProviderRuntime | None = None,
+    ):
         """Initialize the OptionsService.
 
         Args:
             repository: Repository instance for data access. Defaults to YFinanceOptionsRepository.
             session: HTTP session for requests. Defaults to chrome-impersonating Session.
         """
-        self.repository = repository or YFinanceOptionsRepository()
-        self._session = session
+        super().__init__(runtime=runtime, session=session)
+        self._repository = validate_provider_resources(
+            repository if repository is not None else YFinanceOptionsRepository(session=session, runtime=runtime),
+            runtime=runtime,
+            session=session,
+        )
 
     @property
-    def session(self) -> Session:
-        """Return the HTTP session to use for requests.
-
-        Falls back to the process-wide shared session so that no session is
-        created at import time.
-        """
-        return self._session if self._session is not None else get_session()
+    def repository(self) -> OptionsRepository:
+        """The dependency selected at construction; create a new service to replace it."""
+        return self._repository
 
     @tool
     def get_option_expiration_dates(self, ticker: Ticker) -> list[OptionExpirationDate]:
@@ -62,12 +71,14 @@ class OptionsService(ToolRegistrationMixin):
         Returns:
             list[OptionExpirationDate]: List of available expiration dates.
         """
-        return self.repository.get_option_expiration_dates(ticker, session=self.session)
+        return self.repository.get_option_expiration_dates(ticker)
 
     @tool
     def get_option_chain(self, ticker: Ticker, expiration: date | None = None) -> OptionContractChain:
         """
         Retrieve the option contract chain for a given ticker and expiration date.
+
+        Each contract includes a status for its displayed bid and ask. The provider does not supply a quote timestamp.
 
         Args:
             ticker (str): The symbol of the security.
@@ -76,7 +87,7 @@ class OptionsService(ToolRegistrationMixin):
         Returns:
             OptionContractChain: The option contract chain data.
         """
-        return self.repository.get_option_chain(ticker, expiration, session=self.session)
+        return self.repository.get_option_chain(ticker, expiration)
 
     @tool
     def get_call_options(self, ticker: Ticker, expiration: date | None = None) -> list[CallOption] | None:
@@ -90,7 +101,7 @@ class OptionsService(ToolRegistrationMixin):
         Returns:
             list[CallOption] | None: List of call options or None if unavailable.
         """
-        return self.repository.get_call_options(ticker, expiration, session=self.session)
+        return self.repository.get_call_options(ticker, expiration)
 
     @tool
     def get_put_options(self, ticker: Ticker, expiration: date | None = None) -> list[PutOption] | None:
@@ -104,12 +115,14 @@ class OptionsService(ToolRegistrationMixin):
         Returns:
             list[PutOption] | None: List of put options or None if unavailable.
         """
-        return self.repository.get_put_options(ticker, expiration, session=self.session)
+        return self.repository.get_put_options(ticker, expiration)
 
     @tool
     def get_options_volume_analysis(self, ticker: Ticker, expiration_date: str | None = None) -> OptionsVolumeAnalysis:
         """
-        Retrieve options volume analysis for a given ticker and expiration date.
+        Retrieve reported option volume and open interest for a ticker and expiration.
+
+        Volume coverage counts reported contracts on each side. Sums and the volume ratio can reflect partial data.
 
         Args:
             ticker (str): The symbol of the security.
@@ -118,7 +131,7 @@ class OptionsService(ToolRegistrationMixin):
         Returns:
             dict: Volume analysis data.
         """
-        return self.repository.get_options_volume_analysis(ticker, expiration_date, session=self.session)
+        return self.repository.get_options_volume_analysis(ticker, expiration_date)
 
     @tool
     def get_options_by_moneyness(
@@ -138,12 +151,15 @@ class OptionsService(ToolRegistrationMixin):
         Returns:
             dict: Options data filtered by moneyness.
         """
-        return self.repository.get_options_by_moneyness(ticker, expiration_date, moneyness_range, session=self.session)
+        return self.repository.get_options_by_moneyness(ticker, expiration_date, moneyness_range)
 
     @tool
     def get_options_skew(self, ticker: Ticker, expiration_date: str | None = None) -> OptionsSkew:
         """
-        Retrieve options skew analysis for a given ticker and expiration date.
+        Retrieve provider-supplied implied volatility by strike, with displayed quote and trading context.
+
+        Points retain crossed and one-sided quotes with a quote status. The last trade timestamp describes the trade.
+        The provider does not supply a quote timestamp.
 
         Args:
             ticker (str): The symbol of the security.
@@ -152,7 +168,4 @@ class OptionsService(ToolRegistrationMixin):
         Returns:
             dict: Options skew analysis data.
         """
-        return self.repository.get_options_skew(ticker, expiration_date, session=self.session)
-
-
-options_service = OptionsService()
+        return self.repository.get_options_skew(ticker, expiration_date)

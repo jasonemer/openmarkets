@@ -1,6 +1,7 @@
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
 
 import pytest
 
@@ -60,6 +61,36 @@ def test_get_global_cache():
     assert isinstance(cache, TTLCache)
 
 
+def test_equivalent_call_forms_and_mapping_order_share_a_cache_entry():
+    calls = []
+
+    @cached()
+    def calculate(value, options=None):
+        calls.append(value)
+        return value
+
+    assert calculate(5) == calculate(value=5, options=None)
+    assert calculate(6, {"a": 1, "b": 2}) == calculate(options={"b": 2, "a": 1}, value=6)
+    assert calls == [5, 6]
+
+
+def test_cache_does_not_mutate_owners_or_ignore_infrastructure_by_name():
+    class ExampleRepository:
+        pass
+
+    calls = []
+
+    @cached()
+    def calculate(repository):
+        calls.append(repository)
+        return len(calls)
+
+    first, second = ExampleRepository(), ExampleRepository()
+    assert calculate(first) == 1
+    assert calculate(second) == 2
+    assert first.__dict__ == second.__dict__ == {}
+
+
 def test_cache_validates_capacity_and_ttl():
     with pytest.raises(ValueError, match="maxsize"):
         TTLCache(maxsize=0)
@@ -98,8 +129,7 @@ def test_nested_cached_calls_do_not_deadlock_on_lock_stripe_collision(monkeypatc
     import openmarkets.core.cache as cache_module
 
     get_global_cache().clear()
-    lock_type = type(cache_module._SINGLE_FLIGHT_LOCKS[0])
-    monkeypatch.setattr(cache_module, "_SINGLE_FLIGHT_LOCKS", (lock_type(),))
+    monkeypatch.setattr(cache_module, "hash", lambda key: 0, raising=False)
 
     @cached(ttl=10, key_prefix="nested-cache-inner")
     def inner(value: int) -> int:
@@ -116,3 +146,68 @@ def test_nested_cached_calls_do_not_deadlock_on_lock_stripe_collision(monkeypatc
 
     assert not worker.is_alive(), "same-stripe nested cache call deadlocked"
     assert result == [9]
+
+
+def test_blocked_cache_miss_does_not_block_an_independent_runtime(monkeypatch):
+    import openmarkets.core.cache as cache_module
+    from openmarkets.core.runtime import ProviderRuntime
+    from openmarkets.services.stock import StockService
+
+    # Force the same stripe regardless of the two services' distinct key identities.
+    monkeypatch.setattr(cache_module, "hash", lambda key: 0, raising=False)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_fetch(ticker):
+        entered.set()
+        assert release.wait(timeout=5)
+        return {"price": 10}
+
+    slow_repository, fast_repository = Mock(), Mock()
+    slow_repository.get_fast_info.side_effect = slow_fetch
+    fast_repository.get_fast_info.return_value = {"price": 20}
+    first, second = ProviderRuntime(), ProviderRuntime()
+    try:
+        slow = StockService(repository=slow_repository, runtime=first)
+        fast = StockService(repository=fast_repository, runtime=second)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            pending = executor.submit(slow.get_fast_info, "AAPL")
+            try:
+                assert entered.wait(timeout=2)
+                independent = executor.submit(fast.get_fast_info, "AAPL")
+                assert independent.result(timeout=2) == {"price": 20}
+                assert not pending.done()
+                assert len(first.cache) == 0
+                assert len(second.cache) == 1
+            finally:
+                release.set()
+            assert pending.result(timeout=2) == {"price": 10}
+        assert slow.get_fast_info("AAPL") == {"price": 10}
+        assert fast.get_fast_info("AAPL") == {"price": 20}
+        slow_repository.get_fast_info.assert_called_once()
+        fast_repository.get_fast_info.assert_called_once()
+    finally:
+        release.set()
+        first.close()
+        second.close()
+
+
+def test_failed_computation_releases_coordination_and_is_not_cached():
+    cache = TTLCache()
+    compute = Mock(side_effect=[ValueError("failed"), {"values": [1]}])
+    with pytest.raises(ValueError, match="failed"):
+        cache.get_or_compute("key", compute)
+    assert len(cache) == 0
+    assert cache.get_or_compute("key", compute) == {"values": [1]}
+    fetched = cache.get_or_compute("key", compute)
+    fetched["values"].append(2)
+    assert cache.get_or_compute("key", compute) == {"values": [1]}
+    assert compute.call_count == 2
+
+
+def test_none_results_remain_uncached():
+    cache = TTLCache()
+    compute = Mock(return_value=None)
+    assert cache.get_or_compute("key", compute) is None
+    assert cache.get_or_compute("key", compute) is None
+    assert compute.call_count == 2
+    assert len(cache) == 0

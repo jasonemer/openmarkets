@@ -4,11 +4,12 @@ Provides business logic for retrieving major holders, institutional holdings,
 mutual fund holdings, insider transactions, and comprehensive holdings reports.
 Acts as an intermediary between the MCP tools layer and repository layer.
 """
+from __future__ import annotations
 
 from curl_cffi.requests import Session
 
-from openmarkets.core.concurrency import gather
-from openmarkets.core.http import get_session
+from openmarkets.core.provider import validate_provider_resources
+from openmarkets.core.runtime import ProviderRuntime
 from openmarkets.core.types import Ticker
 from openmarkets.repositories.holdings import YFinanceHoldingsRepository
 from openmarkets.schemas.holdings import (
@@ -19,33 +20,40 @@ from openmarkets.schemas.holdings import (
     StockMajorHolders,
     StockMutualFundHoldings,
 )
-from openmarkets.services.utils import ToolRegistrationMixin, tool
+from openmarkets.services.adapter import ServiceAdapter
+from openmarkets.services.utils import tool
 
 
-class HoldingsService(ToolRegistrationMixin):
+class HoldingsService(ServiceAdapter):
     """
     Service layer for holdings-related business logic.
     Provides methods to retrieve major holders, institutional holdings, mutual fund holdings, insider purchases, and full holdings data for a given ticker.
     """
 
-    def __init__(self, repository: YFinanceHoldingsRepository | None = None, session: Session | None = None):
+    def __init__(
+        self,
+        repository: YFinanceHoldingsRepository | None = None,
+        session: Session | None = None,
+        *,
+        runtime: ProviderRuntime | None = None,
+    ):
         """Initialize the HoldingsService.
 
         Args:
             repository: Repository instance for data access. Defaults to YFinanceHoldingsRepository.
             session: HTTP session for requests. Defaults to chrome-impersonating Session.
         """
-        self.repository = repository or YFinanceHoldingsRepository()
-        self._session = session
+        super().__init__(runtime=runtime, session=session)
+        self._repository = validate_provider_resources(
+            repository if repository is not None else YFinanceHoldingsRepository(session=session, runtime=runtime),
+            runtime=runtime,
+            session=session,
+        )
 
     @property
-    def session(self) -> Session:
-        """Return the HTTP session to use for requests.
-
-        Falls back to the process-wide shared session so that no session is
-        created at import time.
-        """
-        return self._session if self._session is not None else get_session()
+    def repository(self) -> YFinanceHoldingsRepository:
+        """The dependency selected at construction; create a new service to replace it."""
+        return self._repository
 
     @tool
     def get_major_holders(self, ticker: Ticker) -> list[StockMajorHolders]:
@@ -58,7 +66,7 @@ class HoldingsService(ToolRegistrationMixin):
         Returns:
             Any: Major holders data from the repository.
         """
-        return self.repository.get_major_holders(ticker, session=self.session)
+        return self.repository.get_major_holders(ticker)
 
     @tool
     def get_institutional_holdings(self, ticker: Ticker) -> list[StockInstitutionalHoldings]:
@@ -71,20 +79,15 @@ class HoldingsService(ToolRegistrationMixin):
         Returns:
             Any: Institutional holdings data from the repository.
         """
-        return self.repository.get_institutional_holdings(ticker, session=self.session)
+        return self.repository.get_institutional_holdings(ticker)
 
     @tool
     def get_mutual_fund_holdings(self, ticker: Ticker) -> list[StockMutualFundHoldings]:
-        """
-        Retrieve mutual fund holdings for a given ticker.
+        """List mutual funds that own shares of the given security.
 
-        Args:
-            ticker (str): The symbol of the security.
-
-        Returns:
-            Any: Mutual fund holdings data from the repository.
+        Use get_fund_top_holdings to see the securities in an ETF or mutual fund portfolio.
         """
-        return self.repository.get_mutual_fund_holdings(ticker, session=self.session)
+        return self.repository.get_mutual_fund_holdings(ticker)
 
     @tool
     def get_insider_purchases(self, ticker: Ticker) -> list[InsiderPurchase]:
@@ -97,7 +100,7 @@ class HoldingsService(ToolRegistrationMixin):
         Returns:
             list[InsiderPurchase]: Insider purchase activity.
         """
-        return self.repository.get_insider_purchases(ticker, session=self.session)
+        return self.repository.get_insider_purchases(ticker)
 
     @tool
     def get_insider_roster_holders(self, ticker: Ticker) -> list[InsiderRosterHolder]:
@@ -110,7 +113,7 @@ class HoldingsService(ToolRegistrationMixin):
         Returns:
             list[InsiderRosterHolder]: Insiders and their holdings.
         """
-        return self.repository.get_insider_roster_holders(ticker, session=self.session)
+        return self.repository.get_insider_roster_holders(ticker)
 
     @tool
     def get_full_holdings(self, ticker: Ticker) -> FullHoldings:
@@ -123,22 +126,14 @@ class HoldingsService(ToolRegistrationMixin):
         Returns:
             FullHoldings: All holdings data for the ticker.
         """
-        session = self.session
         return FullHoldings(
-            **gather(
+            **self.gather(
                 {
-                    "major_holders": lambda: self.repository.get_major_holders(ticker, session=session),
-                    "institutional_holdings": lambda: self.repository.get_institutional_holdings(
-                        ticker, session=session
-                    ),
-                    "mutual_fund_holdings": lambda: self.repository.get_mutual_fund_holdings(ticker, session=session),
-                    "insider_purchases": lambda: self.repository.get_insider_purchases(ticker, session=session),
-                    "insider_roster_holders": lambda: self.repository.get_insider_roster_holders(
-                        ticker, session=session
-                    ),
+                    "major_holders": lambda: self.repository.get_major_holders(ticker),
+                    "institutional_holdings": lambda: self.repository.get_institutional_holdings(ticker),
+                    "mutual_fund_holdings": lambda: self.repository.get_mutual_fund_holdings(ticker),
+                    "insider_purchases": lambda: self.repository.get_insider_purchases(ticker),
+                    "insider_roster_holders": lambda: self.repository.get_insider_roster_holders(ticker),
                 }
             )
         )
-
-
-holdings_service = HoldingsService()

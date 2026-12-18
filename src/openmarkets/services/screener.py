@@ -4,16 +4,22 @@ Provides business logic for screening equities, ETFs and mutual funds
 against predefined criteria. Acts as an intermediary between the MCP
 tools layer and repository layer.
 """
+from __future__ import annotations
+
+from typing import Annotated
 
 from curl_cffi.requests import Session
+from pydantic import Field
 
-from openmarkets.core.http import get_session
+from openmarkets.core.provider import validate_provider_resources
+from openmarkets.core.runtime import ProviderRuntime
 from openmarkets.repositories.screener import PredefinedScreen, YFinanceScreenerRepository
 from openmarkets.schemas.screener import ScreenerResult
-from openmarkets.services.utils import ToolRegistrationMixin, tool
+from openmarkets.services.adapter import ServiceAdapter
+from openmarkets.services.utils import tool
 
 
-class ScreenerService(ToolRegistrationMixin):
+class ScreenerService(ServiceAdapter):
     """
     Service layer for screener-related business logic.
 
@@ -22,40 +28,51 @@ class ScreenerService(ToolRegistrationMixin):
     matching criteria rather than looking up something already identified.
     """
 
-    def __init__(self, repository: YFinanceScreenerRepository | None = None, session: Session | None = None):
+    def __init__(
+        self,
+        repository: YFinanceScreenerRepository | None = None,
+        session: Session | None = None,
+        *,
+        runtime: ProviderRuntime | None = None,
+    ):
         """Initialize the ScreenerService.
 
         Args:
             repository: Repository instance for data access. Defaults to YFinanceScreenerRepository.
             session: HTTP session for requests. Defaults to the shared process-wide session.
         """
-        self.repository = repository or YFinanceScreenerRepository()
-        self._session = session
+        super().__init__(runtime=runtime, session=session)
+        self._repository = validate_provider_resources(
+            repository if repository is not None else YFinanceScreenerRepository(session=session, runtime=runtime),
+            runtime=runtime,
+            session=session,
+        )
 
     @property
-    def session(self) -> Session:
-        """Return the HTTP session to use for requests.
-
-        Falls back to the process-wide shared session so that no session is
-        created at import time.
-        """
-        return self._session if self._session is not None else get_session()
+    def repository(self) -> YFinanceScreenerRepository:
+        """The dependency selected at construction; create a new service to replace it."""
+        return self._repository
 
     @tool
-    def search_screener_matches(self, query: PredefinedScreen, count: int = 25, offset: int = 0) -> ScreenerResult:
+    def search_screener_matches(
+        self,
+        query: Annotated[
+            PredefinedScreen,
+            Field(description="Predefined Yahoo screen identifier, not free text; choose a value from the enum."),
+        ],
+        count: Annotated[int, Field(ge=1, le=250)] = 25,
+        offset: Annotated[int, Field(ge=0)] = 0,
+    ) -> ScreenerResult:
         """
         Run a predefined screener query to discover matching equities, ETFs or
         mutual funds - for example the current day's top gainers, the most
         actively traded stocks, or top-performing ETFs.
 
+        The query is a predefined screen identifier, not free text or a ticker.
+        Discover supported identifiers in the input schema's query enum.
+
         Args:
-            query (str): Name of a predefined screen. One of: aggressive_small_caps,
-                bond_etfs, conservative_foreign_funds, day_gainers, day_losers,
-                growth_technology_stocks, high_yield_bond, most_actives,
-                most_shorted_stocks, portfolio_anchors, small_cap_gainers,
-                solid_large_growth_funds, solid_midcap_growth_funds, technology_etfs,
-                top_etfs_us, top_mutual_funds, top_performing_etfs,
-                undervalued_growth_stocks, undervalued_large_caps.
+            query (str): Predefined screen identifier; supported values are enumerated in the input schema.
             count (int, optional): Maximum number of results to return. Defaults to 25.
                 Must be positive; Yahoo caps this at 250.
             offset (int, optional): Number of results to skip, for pagination. Defaults to 0.
@@ -67,7 +84,4 @@ class ScreenerService(ToolRegistrationMixin):
         Raises:
             ValueError: If query is unknown, or count/offset is out of range.
         """
-        return self.repository.screen(query, count=count, offset=offset, session=self.session)
-
-
-screener_service = ScreenerService()
+        return self.repository.screen(query, count=count, offset=offset)
